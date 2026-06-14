@@ -34,6 +34,7 @@ public class TrayAppContext : ApplicationContext
     private DateTime? minimalModeDisabledUntil = null;
     private System.Windows.Forms.Timer disableTimer; // UI timer for re-enabling
     private System.Windows.Forms.Timer scheduleTimer;
+    private DateTime? lastWarnedStart = null;
     private const int APPCOMMAND_VOLUME_DOWN = 0x90000; 
     private const int APPCOMMAND_VOLUME_UP = 0xA0000;   
 
@@ -87,39 +88,97 @@ public class TrayAppContext : ApplicationContext
             return; // Don't auto-enable if disabled
 
         DateTime now = DateTime.Now;
-        DayOfWeek day = now.DayOfWeek;
-        int hour = now.Hour;
 
-        bool shouldBeMinimal = false;
+        // Determine if we are currently within the minimal window
+        bool currentlyInWindow = IsWithinMinimalWindow(now);
 
-        if (day == DayOfWeek.Saturday)
-        {
-            // Saturday: 21:00 - 6:00 (next day)
-            shouldBeMinimal = (hour >= 21 || hour < 6);
-        }
-        else
-        {
-            // Sunday-Friday: 20:00 - 6:00 (next day)
-            shouldBeMinimal = (hour >= 20 || hour < 6);
-        }
+        // Compute next scheduled start time for minimal mode
+        DateTime nextStart = GetNextMinimalStart(now);
+        TimeSpan timeUntilStart = nextStart - now;
 
-        if (shouldBeMinimal && !minimalMode)
+        if (currentlyInWindow && !minimalMode)
         {
+            // We are inside the minimal window: activate immediately
             minimalMode = true;
             WindowsColorFilter.EnableGrayScale();
             MuteSystemVolume();
             RestrictApps();
-            //StartMinimalModeTimer();
+            lastWarnedStart = null;
         }
-        else if (!shouldBeMinimal && minimalMode)
+        else if (!currentlyInWindow && minimalMode)
         {
+            // We left the window: deactivate
             minimalMode = false;
             WindowsColorFilter.DisableGrayScale();
             UnmuteSystemVolume();
-            //StopMinimalModeTimer();
+            lastWarnedStart = null;
+        }
+        else if (!minimalMode)
+        {
+            // We're not in minimal mode and not currently inside the window --
+            // show a single warning 5 minutes before the nextStart.
+            var fiveMinutes = TimeSpan.FromMinutes(5);
+
+            if (timeUntilStart > TimeSpan.Zero && timeUntilStart <= fiveMinutes)
+            {
+                // Only warn once per scheduled start
+                if (!lastWarnedStart.HasValue || lastWarnedStart.Value != nextStart)
+                {
+                    try
+                    {
+                        MessageBox.Show(
+                            "Minimal mode will get activated in 5 minutes. Please save your current work",
+                            "Minimal mode incoming",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning,
+                            MessageBoxDefaultButton.Button1,
+                            MessageBoxOptions.DefaultDesktopOnly
+                        );
+                    }
+                    catch { } // swallow any exception from MessageBox
+                    lastWarnedStart = nextStart;
+                }
+            }
+            else
+            {
+                // Reset warning for future starts
+                lastWarnedStart = null;
+            }
         }
     }
 
+    private bool IsWithinMinimalWindow(DateTime now)
+    {
+        DayOfWeek day = now.DayOfWeek;
+        int hour = now.Hour;
+
+        if (day == DayOfWeek.Saturday)
+        {
+            // Saturday: 21:00 - 6:00 (next day)
+            return (hour >= 21 || hour < 6);
+        }
+        else
+        {
+            // Sunday-Friday: 20:00 - 6:00 (next day)
+            return (hour >= 20 || hour < 6);
+        }
+    }
+
+    private DateTime GetNextMinimalStart(DateTime now)
+    {
+        // Determine today's start hour
+        int startHourToday = (now.DayOfWeek == DayOfWeek.Saturday) ? 21 : 20;
+        DateTime startToday = new DateTime(now.Year, now.Month, now.Day, startHourToday, 0, 0);
+
+        if (now < startToday)
+            return startToday;
+
+        // Otherwise, return tomorrow's start
+        DateTime tomorrow = now.Date.AddDays(1);
+        int startHourTomorrow = (tomorrow.DayOfWeek == DayOfWeek.Saturday) ? 21 : 20;
+        DateTime startTomorrow = new DateTime(tomorrow.Year, tomorrow.Month, tomorrow.Day, startHourTomorrow, 0, 0);
+        return startTomorrow;
+    }
 
     private void ToggleMinimalMode(object sender, EventArgs e)
     {
